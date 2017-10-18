@@ -1,0 +1,314 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum AccountRole {
+  OWNER
+  ADMIN
+  VIEWER
+}
+
+enum InvitationRole {
+  ADMIN
+  VIEWER
+}
+
+
+enum AppStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum WorkflowType {
+  ONBOARDING
+  FEATURE_ADOPTION
+}
+
+enum WorkflowStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum StepType {
+  TOOLTIP
+  SPOTLIGHT
+  CHECKLIST
+  MODAL
+}
+
+enum EnrollmentStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+  SKIPPED
+}
+
+enum StepProgressStatus {
+  NOT_REACHED
+  REACHED
+  COMPLETED
+  SKIPPED
+}
+
+// ==========================================
+// AUTHENTICATION & ACCOUNTS
+// ==========================================
+
+model User {
+  // Matches the UUID from Supabase Auth.
+  // Supabase creates the ID, not Prisma.
+  id        String   @id @db.Uuid
+  email     String   @unique
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships       AccountMember[]
+  sentInvitations  Invitation[] @relation("InvitationSender")
+  acceptedInvites  Invitation[] @relation("InvitationAccepter")
+}
+
+model Account {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships AccountMember[]
+  invitations Invitation[]
+  app        App?
+}
+
+model AccountMember {
+  id        String      @id @default(uuid()) @db.Uuid
+  accountId String      @db.Uuid
+  userId    String      @db.Uuid
+  role      AccountRole @default(VIEWER)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, userId])
+  @@index([userId])
+}
+
+model Invitation {
+  id         String      @id @default(uuid()) @db.Uuid
+  accountId  String      @db.Uuid
+  email      String
+  role       InvitationRole
+  tokenHash  String      @unique
+  expiresAt  DateTime
+  acceptedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime    @default(now())
+
+  invitedById String @db.Uuid
+  acceptedById String? @db.Uuid
+
+  account    Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  invitedBy  User    @relation("InvitationSender", fields: [invitedById], references: [id])
+  acceptedBy User?   @relation("InvitationAccepter", fields: [acceptedById], references: [id])
+
+  @@index([accountId, email])
+  @@index([expiresAt])
+}
+
+// ==========================================
+// CONNECTED APPLICATION
+// ==========================================
+
+model App {
+  id        String    @id @default(uuid()) @db.Uuid
+  accountId String    @unique @db.Uuid
+  name      String
+  publicKey String    @unique @default(uuid())
+  status    AppStatus @default(ACTIVE)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  archivedAt DateTime?
+
+  account     Account         @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  credentials AppCredential[]
+  users       AppUser[]
+  workflows   Workflow[]
+  events     Event[]
+}
+
+model AppCredential {
+  id         String   @id @default(uuid()) @db.Uuid
+  appId      String   @db.Uuid
+  name       String
+  secretHash String
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+
+  app App @relation(fields: [appId], references: [id], onDelete: Cascade)
+
+  @@index([appId])
+}
+
+// ==========================================
+// CUSTOMER'S END USERS
+// ==========================================
+
+model AppUser {
+  id        String   @id @default(uuid()) @db.Uuid
+  appId     String   @db.Uuid
+  externalId String
+  email     String?
+  name      String?
+  attributes Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  app         App                   @relation(fields: [appId], references: [id], onDelete: Cascade)
+  enrollments WorkflowEnrollment[]
+  events      Event[]
+
+  @@unique([appId, externalId])
+  @@index([appId, email])
+}
+
+// ==========================================
+// WORKFLOWS
+// ==========================================
+
+model Workflow {
+  id                 String         @id @default(uuid()) @db.Uuid
+  appId              String         @db.Uuid
+  name               String
+  description         String?
+  type               WorkflowType
+  status             WorkflowStatus @default(DRAFT)
+  allowReEnrollment  Boolean        @default(false)
+  targeting           Json?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+  archivedAt          DateTime?
+
+  app       App              @relation(fields: [appId], references: [id], onDelete: Cascade)
+  steps     Step[]
+  versions  WorkflowVersion[]
+  enrollments WorkflowEnrollment[]
+
+  @@index([appId, status])
+}
+
+model Step {
+  id         String   @id @default(uuid()) @db.Uuid
+  workflowId String   @db.Uuid
+  title      String?
+  type       StepType
+  content    Json?
+  settings   Json?
+  position   Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@unique([workflowId, position])
+  @@index([workflowId])
+}
+
+// ==========================================
+// PUBLISHED WORKFLOW SNAPSHOTS
+// ==========================================
+
+model WorkflowVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  workflowId  String   @db.Uuid
+  version      Int
+  snapshot     Json
+  publishedAt DateTime @default(now())
+
+  workflow    Workflow              @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  enrollments WorkflowEnrollment[]
+
+  @@unique([workflowId, version])
+  @@index([workflowId, publishedAt])
+}
+
+// ==========================================
+// WORKFLOW ENROLLMENT & USER PROGRESS
+// ==========================================
+
+model WorkflowEnrollment {
+  id                String           @id @default(uuid()) @db.Uuid
+  appUserId         String           @db.Uuid
+  workflowId        String           @db.Uuid
+  workflowVersionId String           @db.Uuid
+  status             EnrollmentStatus @default(NOT_STARTED)
+  startedAt          DateTime?
+  completedAt        DateTime?
+  skippedAt         DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  appUser        AppUser        @relation(fields: [appUserId], references: [id], onDelete: Cascade)
+  workflow       Workflow       @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowVersion WorkflowVersion @relation(fields: [workflowVersionId], references: [id])
+  stepProgress   StepProgress[]
+
+  @@index([appUserId, workflowId])
+  @@index([workflowId, status])
+  @@index([workflowVersionId])
+}
+
+model StepProgress {
+  id          String             @id @default(uuid()) @db.Uuid
+  enrollmentId String            @db.Uuid
+  stepId      String             @db.Uuid
+  status      StepProgressStatus @default(NOT_REACHED)
+  reachedAt   DateTime?
+  completedAt DateTime?
+  skippedAt  DateTime?
+  updatedAt  DateTime           @updatedAt
+
+  enrollment WorkflowEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+
+  @@unique([enrollmentId, stepId])
+  @@index([stepId])
+}
+
+// ==========================================
+// PRODUCT EVENTS
+// ==========================================
+
+model Event {
+  id              String   @id @default(uuid()) @db.Uuid
+  appId           String   @db.Uuid
+  appUserId       String   @db.Uuid
+  eventName        String
+  externalEventId String?
+  properties       Json?
+  occurredAt      DateTime
+  receivedAt      DateTime @default(now())
+
+  app     App     @relation(fields: [appId], references: [id], onDelete: Cascade)
+  appUser AppUser @relation(fields: [appUserId], references: [id], onDelete: Cascade)
+
+  @@unique([appId, externalEventId])
+  @@index([appId, eventName, occurredAt])
+  @@index([appUserId, occurredAt])
+}
